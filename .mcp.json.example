@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "glm-vision-bridge": {
+      "command": "glm-vision-bridge",
+      "env": {
+        "OLLAMA_URL": "https://ollama.com",
+        "OLLAMA_API_KEY": "<YOUR_OLLAMA_API_KEY>",
+        "VISION_MODEL": "qwen3.5:397b"
+      }
+    }
+  }
+}

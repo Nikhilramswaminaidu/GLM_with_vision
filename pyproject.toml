@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "glm-vision-bridge"
+version = "0.1.0"
+description = "An MCP server that lets a text-only LLM (GLM 5.2) see images, clipboard snips, and video frames by delegating to a Qwen-VL vision model on Ollama."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+# NOTE: edit author/email before publishing to PyPI.
+authors = [{ name = "Nikhil Ram" }]
+keywords = ["mcp", "vision", "ollama", "qwen-vl", "claude-code", "glm", "image", "llm"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+dependencies = [
+    "mcp>=1.2.0",
+    "requests>=2.28.0",
+    "pydantic>=2.0",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+# opencv is only needed by the `tools/sample_video.py` video helper.
+video = ["opencv-python>=4.8"]
+# Everything a developer/publisher needs.
+dev = ["pytest>=7.0", "build", "twine"]
+
+[project.scripts]
+# The MCP server entry point (what `claude mcp add ... -- glm-vision-bridge` runs).
+glm-vision-bridge = "vision_bridge.server:main"
+# Convenience CLIs for the helper scripts.
+glm-clip = "tools.clip:main"
+glm-sample-video = "tools.sample_video:main"
+
+[project.urls]
+# NOTE: edit/remove before publishing if there is no public repo yet.
+Homepage = "https://github.com/nikhilram/glm-vision-bridge"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["vision_bridge*", "medical*", "batch_runner*", "tools*"]
+exclude = ["tests*", "samples*"]
+
+[tool.pytest.ini_options]
+# Scope collection to `tests/` so a bare `pytest` from the repo root collects
+# only `tests/`. `norecursedirs` keeps stray build/scratch dirs out of collection.
+testpaths = ["tests"]
+norecursedirs = ["dist", ".superpowers", "docs", "samples", "build", "inbox"]

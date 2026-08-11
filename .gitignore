@@ -1,0 +1,34 @@
+# --- Secrets / local config ---
+# .mcp.json holds YOUR real OLLAMA_API_KEY — never commit it.
+# A sanitized .mcp.json.example ships instead.
+.mcp.json
+.claude/settings.local.json
+
+# --- Internal process artifacts (local-only) ---
+.superpowers/
+docs/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.tox/
+.coverage
+htmlcov/
+
+# --- Scratch / generated outputs ---
+inbox/
+
+# --- Unrelated local files (not part of this project) ---
+renode_selection_bug.mp4
+Hackathon_*.pdf
+
+# --- OS / editor cruft ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
