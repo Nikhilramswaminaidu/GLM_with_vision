@@ -44,6 +44,9 @@ def test_describe_sends_correct_payload(monkeypatch):
     assert p["messages"][0]["content"] == "what is this?"
     assert p["messages"][0]["images"] == ["BASE64"]
     assert p["options"]["num_predict"] == 1024
+    # Reasoning models must be told to skip thinking so they don't burn the
+    # num_predict budget on `thinking` and return empty `content`.
+    assert p["think"] is False
     assert captured["timeout"] == 120.0
     # No key -> no Authorization header (local Ollama needs none).
     assert "Authorization" not in (captured["headers"] or {})
@@ -150,6 +153,44 @@ def test_describe_empty_content_returns_empty(monkeypatch):
         lambda *a, **k: _resp(200, json_body={"message": {"content": ""}}),
     )
     assert ollama_client.describe("B", "q", ollama_url="http://localhost:11434", model="m") == ""
+
+
+def test_describe_falls_back_to_thinking_when_content_empty(monkeypatch):
+    """Reasoning models sometimes emit the answer only in `thinking` with
+    empty `content` (done_reason='length'). The bridge must return it."""
+    monkeypatch.setattr(
+        ollama_client.requests, "post",
+        lambda *a, **k: _resp(200, json_body={
+            "message": {"content": "", "thinking": "It is a fetal ultrasound image."},
+            "done": True, "done_reason": "length",
+        }),
+    )
+    out = ollama_client.describe("B", "q", ollama_url="http://localhost:11434", model="qwen3.5:397b")
+    assert out == "It is a fetal ultrasound image."
+
+
+def test_describe_prefers_content_over_thinking(monkeypatch):
+    """When both fields are present, `content` wins (thinking is just reasoning)."""
+    monkeypatch.setattr(
+        ollama_client.requests, "post",
+        lambda *a, **k: _resp(200, json_body={
+            "message": {"content": "final answer", "thinking": "let me think..."},
+        }),
+    )
+    out = ollama_client.describe("B", "q", ollama_url="http://localhost:11434", model="m")
+    assert out == "final answer"
+
+
+def test_describe_whitespace_content_falls_back_to_thinking(monkeypatch):
+    """Whitespace-only `content` should also trigger the thinking fallback."""
+    monkeypatch.setattr(
+        ollama_client.requests, "post",
+        lambda *a, **k: _resp(200, json_body={
+            "message": {"content": "   \n  ", "thinking": "real answer"},
+        }),
+    )
+    out = ollama_client.describe("B", "q", ollama_url="http://localhost:11434", model="m")
+    assert out == "real answer"
 
 
 def test_describe_missing_message_key(monkeypatch):

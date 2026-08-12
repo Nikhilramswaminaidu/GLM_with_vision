@@ -168,6 +168,43 @@ def test_describe_empty_content_returns_empty(monkeypatch):
     assert openai_client.describe("B", "q", base_url="https://api.openai.com/v1", model="m", api_key="k") == ""
 
 
+def test_describe_falls_back_to_reasoning_content(monkeypatch):
+    """DeepSeek-style reasoning models emit `reasoning_content` and may leave
+    `content` empty under a tight max_tokens. Bridge must return it."""
+    monkeypatch.setattr(
+        openai_client.requests, "post",
+        lambda *a, **k: _resp(200, json_body={
+            "choices": [{"message": {"content": "", "reasoning_content": "a fetal ultrasound"}}],
+        }),
+    )
+    out = openai_client.describe("B", "q", base_url="https://api.openai.com/v1", model="deepseek-reasoner", api_key="k")
+    assert out == "a fetal ultrasound"
+
+
+def test_describe_falls_back_to_reasoning_field(monkeypatch):
+    """OpenRouter-style reasoning models expose `reasoning`. Bridge must return it."""
+    monkeypatch.setattr(
+        openai_client.requests, "post",
+        lambda *a, **k: _resp(200, json_body={
+            "choices": [{"message": {"content": "   ", "reasoning": "via reasoning field"}}],
+        }),
+    )
+    out = openai_client.describe("B", "q", base_url="https://api.openai.com/v1", model="qwen3", api_key="k")
+    assert out == "via reasoning field"
+
+
+def test_describe_prefers_content_over_reasoning(monkeypatch):
+    """When both `content` and a reasoning field are present, `content` wins."""
+    monkeypatch.setattr(
+        openai_client.requests, "post",
+        lambda *a, **k: _resp(200, json_body={
+            "choices": [{"message": {"content": "final", "reasoning_content": "thinking..."}}],
+        }),
+    )
+    out = openai_client.describe("B", "q", base_url="https://api.openai.com/v1", model="m", api_key="k")
+    assert out == "final"
+
+
 def test_describe_missing_choices_returns_empty(monkeypatch):
     monkeypatch.setattr(
         openai_client.requests, "post",

@@ -101,9 +101,22 @@ def _chat(
     choices = data.get("choices") or []
     if not choices:
         return ""
-    content = (choices[0].get("message") or {}).get("content", "")
+    msg = choices[0].get("message") or {}
+    content = msg.get("content", "")
     if content is None:
         content = ""
+    # Safety net for reasoning models routed via OpenAI-compatible endpoints
+    # (OpenRouter -> qwen3 / deepseek-r1, DeepSeek's own API, etc.): they may
+    # emit the answer in a separate reasoning field and leave `content` empty
+    # (or fill it only after reasoning, which a tight max_tokens can truncate).
+    # Field name differs by provider: DeepSeek uses `reasoning_content`, some
+    # OpenRouter models expose `reasoning`.
+    if not content.strip():
+        for reasoning_key in ("reasoning_content", "reasoning"):
+            reasoning = msg.get(reasoning_key, "")
+            if reasoning:
+                content = reasoning
+                break
     return content
 
 
