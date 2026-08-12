@@ -1,8 +1,11 @@
 {
+  "_comment": "Default provider = Ollama. For an OpenAI-compatible backend instead,",
+  "_comment_2": "see .mcp.json.openai.example (set VISION_PROVIDER=openai, VISION_API_KEY, VISION_MODEL).",
   "mcpServers": {
     "glm-vision-bridge": {
       "command": "glm-vision-bridge",
       "env": {
+        "VISION_PROVIDER": "ollama",
         "OLLAMA_URL": "https://ollama.com",
         "OLLAMA_API_KEY": "<YOUR_OLLAMA_API_KEY>",
         "VISION_MODEL": "qwen3.5:397b"

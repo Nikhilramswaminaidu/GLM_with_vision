@@ -15,6 +15,28 @@ OLLAMA_URL: str = os.environ.get("OLLAMA_URL", "https://ollama.com")
 # the cloud endpoint; ignored for a local Ollama (which needs no auth).
 OLLAMA_API_KEY: str = os.environ.get("OLLAMA_API_KEY", "")
 
+# --- Provider selection (multi-provider support) ---
+# Which backend the llm_client dispatcher routes to. "ollama" (default) keeps
+# the original behavior reading OLLAMA_URL/OLLAMA_API_KEY below, so an existing
+# .mcp.json keeps working with no changes. "openai" routes to an
+# OpenAI-compatible /v1/chat/completions endpoint reading VISION_BASE_URL +
+# VISION_API_KEY (covers OpenAI, OpenRouter, Together, Groq, Mistral, Azure
+# OpenAI, and local Ollama/vLLM/LM Studio OpenAI-compat endpoints).
+VISION_PROVIDER: str = os.environ.get("VISION_PROVIDER", "ollama")
+
+# Base URL for the OpenAI-compatible provider. Defaults to OpenAI's endpoint so
+# a plain OpenAI key just works; override for OpenRouter
+# (https://openrouter.ai/api/v1), Together, Groq, Azure, or a local
+# OpenAI-compatible server. Trailing slash is stripped by the client.
+VISION_BASE_URL: str = os.environ.get("VISION_BASE_URL", "https://api.openai.com/v1")
+
+# API key for the OpenAI-compatible provider. Falls back to OPENAI_API_KEY so a
+# user who already has that in their environment gets it for free. Ignored when
+# VISION_PROVIDER=ollama (which uses OLLAMA_API_KEY above).
+VISION_API_KEY: str = (
+    os.environ.get("VISION_API_KEY") or os.environ.get("OPENAI_API_KEY") or ""
+)
+
 # The vision model to delegate to. Default is qwen3.5:397b (a Qwen model with
 # vision on Ollama Cloud). Other vision-capable cloud tags: kimi-k2.7-code,
 # mistral-large-3:675b, gemma4:31b, minimax-m3. For a local ollama serve, use

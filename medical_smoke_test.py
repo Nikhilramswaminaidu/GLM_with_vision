@@ -2,8 +2,14 @@
 """Live round-trip smoke test for the medical imaging bridge.
 
 Verifies the real path end to end: resolve a medical image, run it through the
-modality's adapter + Ollama Cloud, and print the structured findings JSON.
-Reads config from `.mcp.json` (same file Claude Code loads); real env overrides.
+modality's adapter + the configured vision backend (Ollama, or any
+OpenAI-compatible endpoint), and print the structured findings JSON. Reads
+config from `.mcp.json` (same file Claude Code loads); real env overrides.
+
+The medical orchestrator is provider-agnostic — it calls
+`llm_client.describe_images`, which routes by `VISION_PROVIDER` — so this
+script just applies the resolved env and lets the orchestrator + dispatcher
+pick the backend. No provider-specific kwargs are passed here.
 
 Usage:
     python medical_smoke_test.py --image samples/normal_cxr_pa.jpg --modality chest_xray
@@ -13,16 +19,14 @@ Usage:
 
 Exit codes:
     0  success — a StructuredFindings JSON was produced
-    2  config problem (missing key)
-    3  network/credentials/model error from Ollama
+    2  config problem (missing key, unknown modality)
+    3  network/credentials/model error from the backend
     4  image could not be resolved/loaded
 """
 
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import sys
 from pathlib import Path
 
@@ -31,36 +35,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vision_bridge import config, image_io  # noqa: E402
 from medical import adapter as medical_adapter  # noqa: E402
 from medical import orchestrator, report  # noqa: E402
-
-_PLACEHOLDER = "REPLACE_ME"
-_REPO_ROOT = Path(__file__).resolve().parent
-_MCP_FILE = _REPO_ROOT / ".mcp.json"
-_SERVER_NAME = "glm-vision-bridge"
-
-
-def _load_mcp_env() -> dict[str, str]:
-    if not _MCP_FILE.exists():
-        return {}
-    try:
-        data = json.loads(_MCP_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"[smoke] warning: could not parse .mcp.json: {e}", file=sys.stderr)
-        return {}
-    return data.get("mcpServers", {}).get(_SERVER_NAME, {}).get("env", {})
-
-
-def _resolved_config() -> dict[str, str]:
-    merged = {k: str(v) for k, v in _load_mcp_env().items()}
-    for key in ("OLLAMA_URL", "OLLAMA_API_KEY", "VISION_MODEL"):
-        val = os.environ.get(key)
-        if val:
-            merged[key] = val
-    return merged
+import _smoke_common as sc  # noqa: E402
 
 
 def _bail(code: int, msg: str) -> int:
-    print(msg)
-    return code
+    return sc.bail(code, msg)
 
 
 def main() -> int:
@@ -80,32 +59,13 @@ def main() -> int:
     if not args.image and not args.url:
         return _bail(2, "[smoke] FAIL: provide --image PATH or --url URL.")
 
-    cfg = _resolved_config()
-    ollama_url = cfg.get("OLLAMA_URL", config.OLLAMA_URL)
-    api_key = cfg.get("OLLAMA_API_KEY", "")
-    model = cfg.get("VISION_MODEL", config.VISION_MODEL)
-
-    print(f"[smoke] endpoint : {ollama_url}")
-    print(f"[smoke] model    : {model}")
-    if api_key and api_key != _PLACEHOLDER:
-        key_desc = f"<set, {len(api_key)} chars>"
-    elif api_key == _PLACEHOLDER:
-        key_desc = "<placeholder REPLACE_ME>"
-    else:
-        key_desc = "<missing>"
-    print(f"[smoke] key      : {key_desc}")
-
-    if not api_key:
-        return _bail(2,
-            "\n[smoke] FAIL: OLLAMA_API_KEY is not set.\n"
-            "  Put it in .mcp.json (\"OLLAMA_API_KEY\": \"sk-...\") or run:\n"
-            "    $env:OLLAMA_API_KEY = \"sk-...\"   (PowerShell)\n"
-            "  Get a key at https://ollama.com/settings/keys")
-    if api_key == _PLACEHOLDER:
-        return _bail(2,
-            "\n[smoke] FAIL: OLLAMA_API_KEY is still the placeholder \"REPLACE_ME\".\n"
-            "  Edit .mcp.json and replace it with your real key from\n"
-            "  https://ollama.com/settings/keys")
+    # 0. Resolve .mcp.json + env, apply it to config so the orchestrator +
+    #    dispatcher route to the user's chosen provider (ollama default, openai).
+    env = sc.resolved_env()
+    sc.apply_env(env)
+    sc.print_banner(env)
+    if (err := sc.validate_key(env)) is not None:
+        return _bail(2, err)
 
     try:
         adapter = medical_adapter.get_adapter(args.modality)
@@ -123,9 +83,10 @@ def main() -> int:
         return _bail(4, f"\n[smoke] FAIL: could not load image: {e}")
     print(f"[smoke] resolved : {len(data)} bytes")
 
+    # The orchestrator reads the backend through llm_client + config; it takes
+    # no provider-specific kwargs (max_tokens/timeout are provider-agnostic).
     findings = orchestrator.run_adapter(
         adapter, data, args.question,
-        ollama_url=ollama_url, model=model, api_key=api_key,
         max_tokens=args.max_tokens, timeout=config.TIMEOUT,
     )
     if findings.parse_error and findings.findings and findings.findings[0].name == "vlm_error":

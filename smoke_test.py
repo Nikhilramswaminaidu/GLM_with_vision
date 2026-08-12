@@ -1,13 +1,19 @@
 #!/usr/bin/env python
 """Live round-trip smoke test for the GLM vision bridge.
 
-Verifies the real GLM->Qwen-VL path end to end: resolve an image, base64-encode
-it, POST to Ollama (Cloud or local), and print the model's answer. Unlike the
-unit tests (which mock Ollama), this hits the network and needs a valid key.
+Verifies the real GLM -> vision-model path end to end: resolve an image,
+base64-encode it, POST it to the configured vision backend (Ollama, or any
+OpenAI-compatible endpoint), and print the model's answer. Unlike the unit
+tests (which mock the backend), this hits the network and needs a valid key.
 
 It reads configuration from `.mcp.json` so you only set your key once — the
 same file Claude Code loads. Real environment variables override `.mcp.json`,
-so `OLLAMA_API_KEY=sk-... python smoke_test.py` works too.
+so `OLLAMA_API_KEY=sk-... python smoke_test.py` (ollama provider) or
+`VISION_API_KEY=sk-... python smoke_test.py` (openai provider) works too.
+
+Routes through `vision_bridge.llm_client` — the same provider dispatcher the
+MCP server uses — so this exercises the real code path, including provider
+selection via VISION_PROVIDER.
 
 Usage:
     python smoke_test.py                       # uses samples/vision_test.png
@@ -17,8 +23,8 @@ Usage:
 
 Exit codes:
     0  success — the model returned a description
-    2  config problem (missing/placeholder key, unreachable setup)
-    3  network/credentials/model error from Ollama
+    2  config problem (missing/placeholder key, bad provider)
+    3  network/credentials/model error from the backend
     4  image could not be resolved/loaded
 """
 
@@ -26,49 +32,18 @@ from __future__ import annotations
 
 import argparse
 import base64
-import json
-import os
 import sys
 from pathlib import Path
 
 # Allow `python smoke_test.py` from the repo root to import the package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from vision_bridge import config, image_io, ollama_client  # noqa: E402
-
-_PLACEHOLDER = "REPLACE_ME"
-_REPO_ROOT = Path(__file__).resolve().parent
-_MCP_FILE = _REPO_ROOT / ".mcp.json"
-_SERVER_NAME = "glm-vision-bridge"
-
-
-def _load_mcp_env() -> dict[str, str]:
-    """Read the `env` block for our server from `.mcp.json`, if present."""
-    if not _MCP_FILE.exists():
-        return {}
-    try:
-        data = json.loads(_MCP_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"[smoke] warning: could not parse {_MCP_FILE.name}: {e}",
-              file=sys.stderr)
-        return {}
-    return data.get("mcpServers", {}).get(_SERVER_NAME, {}).get("env", {})
-
-
-def _resolved_config() -> dict[str, str]:
-    """Merge `.mcp.json` env (defaults) with the real environment (overrides)."""
-    merged = {k: str(v) for k, v in _load_mcp_env().items()}
-    # Real environment wins over .mcp.json.
-    for key in ("OLLAMA_URL", "OLLAMA_API_KEY", "VISION_MODEL"):
-        val = os.environ.get(key)
-        if val:
-            merged[key] = val
-    return merged
+from vision_bridge import config, image_io, llm_client  # noqa: E402
+import _smoke_common as sc  # noqa: E402
 
 
 def _bail(code: int, msg: str) -> int:
-    print(msg)
-    return code
+    return sc.bail(code, msg)
 
 
 def main() -> int:
@@ -83,39 +58,20 @@ def main() -> int:
                         help=f"Max tokens for the answer (default: {config.DEFAULT_MAX_TOKENS}).")
     args = parser.parse_args()
 
-    cfg = _resolved_config()
-    ollama_url = cfg.get("OLLAMA_URL", config.OLLAMA_URL)
-    api_key = cfg.get("OLLAMA_API_KEY", "")
-    model = cfg.get("VISION_MODEL", config.VISION_MODEL)
-
-    print(f"[smoke] endpoint : {ollama_url}")
-    print(f"[smoke] model    : {model}")
-    if api_key and api_key != _PLACEHOLDER:
-        key_desc = f"<set, {len(api_key)} chars>"
-    elif api_key == _PLACEHOLDER:
-        key_desc = "<placeholder REPLACE_ME>"
-    else:
-        key_desc = "<missing>"
-    print(f"[smoke] key      : {key_desc}")
-
-    if not api_key:
-        return _bail(2,
-            "\n[smoke] FAIL: OLLAMA_API_KEY is not set.\n"
-            "  Put it in .mcp.json (\"OLLAMA_API_KEY\": \"sk-...\") or run:\n"
-            "    $env:OLLAMA_API_KEY = \"sk-...\"   (PowerShell)\n"
-            "  Get a key at https://ollama.com/settings/keys")
-    if api_key == _PLACEHOLDER:
-        return _bail(2,
-            "\n[smoke] FAIL: OLLAMA_API_KEY is still the placeholder \"REPLACE_ME\".\n"
-            "  Edit .mcp.json and replace it with your real key from\n"
-            "  https://ollama.com/settings/keys")
+    # 0. Resolve .mcp.json + env, apply it to config so the dispatcher routes
+    #    to the user's chosen provider (ollama default, or openai).
+    env = sc.resolved_env()
+    sc.apply_env(env)
+    sc.print_banner(env)
+    if (err := sc.validate_key(env)) is not None:
+        return _bail(2, err)
 
     source = args.url if args.url else args.image
     print(f"[smoke] image    : {source}")
 
     # 1. Resolve the image to bytes.
     try:
-        data, _mime = image_io.resolve(
+        data, mime = image_io.resolve(
             source, timeout=30.0, max_bytes=config.MAX_IMAGE_BYTES
         )
     except FileNotFoundError as e:
@@ -125,17 +81,16 @@ def main() -> int:
 
     print(f"[smoke] resolved : {len(data)} bytes")
 
-    # 2. Ask the vision model.
+    # 2. Ask the vision model via the provider dispatcher (mime is forwarded
+    #    to the OpenAI-compatible path so the data URI is truthful).
     image_b64 = base64.b64encode(data).decode("ascii")
     try:
-        answer = ollama_client.describe(
+        answer = llm_client.describe(
             image_b64,
             args.question,
-            ollama_url=ollama_url,
-            model=model,
-            api_key=api_key,
             max_tokens=args.max_tokens,
             timeout=config.TIMEOUT,
+            mime=mime,
         )
     except FileNotFoundError as e:
         # Model tag not available at the endpoint.

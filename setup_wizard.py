@@ -9,7 +9,8 @@ Run this from the repo root and it will:
      `glm-vision-bridge` command is on PATH AND your edits to this folder take
      effect immediately. (This is the point of cloning vs. a frozen pipx
      install — you can change the code.)
-  3. Ask for your Ollama connection (Cloud key OR local ollama URL).
+  3. Ask for your vision LLM provider (Ollama Cloud, local Ollama, OR any
+     OpenAI-compatible endpoint — OpenAI, OpenRouter, Together, Groq, ...).
   4. Register the MCP server with Claude Code (user scope).
 
 It NEVER writes your Ollama API key to a file in this folder — the key is passed
@@ -108,19 +109,31 @@ def install_package() -> str | None:
     return "glm-vision-bridge"
 
 
-def ollama_env() -> dict[str, str]:
-    print("\n--- Step 3: Ollama connection ---")
-    print("  Ollama Cloud needs an API key (https://ollama.com/settings/keys).")
-    print("  Local `ollama serve` needs no key (set OLLAMA_URL instead).")
-    choice = _ask("Use [c]loud or [l]ocal?", "c").lower()
+def provider_env() -> dict[str, str]:
+    print("\n--- Step 3: vision LLM provider ---")
+    print("  [c] Ollama Cloud   (key from https://ollama.com/settings/keys)")
+    print("  [l] local Ollama   (no key; run `ollama serve` + pull a vision model)")
+    print("  [o] OpenAI-compatible  (OpenAI, OpenRouter, Together, Groq, Mistral, ...)")
+    choice = _ask("Use [c]loud / [l]ocal / [o]penai-compatible?", "c").lower()
     env: dict[str, str] = {}
     if choice.startswith("l"):
         env["OLLAMA_URL"] = _ask("OLLAMA_URL", "http://localhost:11434")
-    else:
+        env["VISION_MODEL"] = _ask("VISION_MODEL", "qwen2.5vl:7b")
+    elif choice.startswith("o"):
+        env["VISION_PROVIDER"] = "openai"
+        env["VISION_BASE_URL"] = _ask("VISION_BASE_URL", "https://api.openai.com/v1")
+        key = _ask("VISION_API_KEY (sk-...)  [or rely on OPENAI_API_KEY in env]")
+        if key:
+            env["VISION_API_KEY"] = key
+        env["VISION_MODEL"] = _ask("VISION_MODEL", "gpt-4o")
+        print("  (For OpenRouter: VISION_BASE_URL=https://openrouter.ai/api/v1,")
+        print("   VISION_MODEL=anthropic/claude-sonnet-4 or google/gemini-pro-vision, etc.)")
+    else:  # cloud
         key = _ask("OLLAMA_API_KEY (sk-...)")
         if not key:
             print("  !! No key entered — you can register manually later.")
         env["OLLAMA_API_KEY"] = key
+        env["VISION_MODEL"] = _ask("VISION_MODEL", "qwen3.5:397b")
     return env
 
 
@@ -154,7 +167,7 @@ def main() -> int:
     print(f"Folder: {HERE}")
     fill_identity()
     cmd_name = install_package()
-    env = ollama_env()
+    env = provider_env()
     if cmd_name:
         register(cmd_name, env)
     else:

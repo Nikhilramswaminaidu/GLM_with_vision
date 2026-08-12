@@ -44,9 +44,6 @@ def _process_one(item, adapter):
     try:
         findings = run_adapter(
             adapter, data, None,
-            ollama_url=config.OLLAMA_URL,
-            model=config.VISION_MODEL,
-            api_key=config.OLLAMA_API_KEY,
             max_tokens=config.MEDICAL_MAX_TOKENS,
             timeout=config.TIMEOUT,
         )

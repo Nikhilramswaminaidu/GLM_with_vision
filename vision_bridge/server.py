@@ -21,7 +21,7 @@ from PIL import Image, ImageGrab
 
 from mcp.server.fastmcp import FastMCP
 
-from . import config, image_io, ollama_client
+from . import config, image_io, llm_client
 from tools import sample_video
 from medical import adapter as medical_adapter
 from medical import orchestrator as medical_orchestrator
@@ -36,16 +36,18 @@ def _log(msg: str) -> None:
     print(f"[vision-bridge] {msg}", file=sys.stderr, flush=True)
 
 
-def _resolve_image_bytes(source: str) -> bytes | str:
-    """Resolve an image source to bytes, or return a ``Vision bridge error:`` string.
+def _resolve_image_bytes(source: str) -> tuple[bytes, str] | str:
+    """Resolve an image source to (bytes, mime), or return a ``Vision bridge error:`` string.
 
     Encapsulates the resolve + size-cap logic shared by ``describe_image`` and
     ``analyze_medical_image`` so the two tools don't drift apart. Never raises.
-    Returns the raw image bytes on success, or a human-readable error string
-    (starting with ``"Vision bridge error:"``) on failure.
+    Returns the raw image bytes and their MIME type on success, or a
+    human-readable error string (starting with ``"Vision bridge error:"``) on
+    failure. The MIME is threaded through to OpenAI-compatible providers so the
+    data URI is truthful; the Ollama client ignores it.
     """
     try:
-        data, _mime = image_io.resolve(
+        data, mime = image_io.resolve(
             source, timeout=30.0, max_bytes=config.MAX_IMAGE_BYTES
         )
     except FileNotFoundError as e:
@@ -58,7 +60,7 @@ def _resolve_image_bytes(source: str) -> bytes | str:
             f"Vision bridge error: image is too large ({len(data)} bytes); "
             f"max is {config.MAX_IMAGE_BYTES} bytes. Resize and retry."
         )
-    return data
+    return data, mime
 
 
 def _medical_error(msg: str) -> str:
@@ -96,23 +98,21 @@ def describe_image(
         The vision model's text description, or a readable error string starting
         with "Vision bridge error:" if something went wrong.
     """
-    # 1. Resolve the source to image bytes (resolve + size cap, never raises).
+    # 1. Resolve the source to image bytes + mime (resolve + size cap, never raises).
     resolved = _resolve_image_bytes(source)
     if isinstance(resolved, str):
         return resolved
-    data = resolved
+    data, mime = resolved
 
-    # 2. Encode and ask Qwen-VL.
+    # 2. Encode and ask the configured vision backend.
     image_b64 = base64.b64encode(data).decode("ascii")
     try:
-        result = ollama_client.describe(
+        result = llm_client.describe(
             image_b64,
             question,
-            ollama_url=config.OLLAMA_URL,
-            model=config.VISION_MODEL,
-            api_key=config.OLLAMA_API_KEY,
             max_tokens=max_tokens,
             timeout=config.TIMEOUT,
+            mime=mime,
         )
     except FileNotFoundError as e:
         return f"Vision bridge error: {e}"
@@ -172,13 +172,11 @@ def describe_video(
     #    model can reason across frames (order, motion, state changes).
     images = [base64.b64encode(f).decode("ascii") for f in frame_bytes]
     try:
-        result = ollama_client.describe_images(
+        result = llm_client.describe_images(
             images, question,
-            ollama_url=config.OLLAMA_URL,
-            model=config.VISION_MODEL,
-            api_key=config.OLLAMA_API_KEY,
             max_tokens=max_tokens,
             timeout=config.TIMEOUT,
+            mime="image/png",  # frames are PNG bytes
         )
     except FileNotFoundError as e:
         return f"Vision bridge error: {e}"
@@ -248,17 +246,15 @@ def describe_clipboard_image(
             f"or save to a file and use describe_image."
         )
 
-    # 3. Encode and ask Qwen-VL.
+    # 3. Encode and ask the configured vision backend (clipboard image is PNG).
     image_b64 = base64.b64encode(data).decode("ascii")
     try:
-        result = ollama_client.describe(
+        result = llm_client.describe(
             image_b64,
             question,
-            ollama_url=config.OLLAMA_URL,
-            model=config.VISION_MODEL,
-            api_key=config.OLLAMA_API_KEY,
             max_tokens=max_tokens,
             timeout=config.TIMEOUT,
+            mime="image/png",
         )
     except FileNotFoundError as e:
         return f"Vision bridge error: {e}"
@@ -304,14 +300,11 @@ def analyze_medical_image(
     resolved = _resolve_image_bytes(source)
     if isinstance(resolved, str):
         return f"{resolved}\n{_MEDICAL_BANNER}"
-    data = resolved
+    data, _mime = resolved  # medical adapters own their image encoding; mime unused here
 
     try:
         findings = medical_orchestrator.run_adapter(
             adapter, data, question,
-            ollama_url=config.OLLAMA_URL,
-            model=config.VISION_MODEL,
-            api_key=config.OLLAMA_API_KEY,
             max_tokens=max_tokens,
             timeout=config.TIMEOUT,
         )

@@ -1,21 +1,22 @@
 #!/usr/bin/env python
 """Live round-trip smoke test for describe_video.
 
-Verifies the real GLM -> Qwen-VL video path end to end: sample N evenly-spaced
-frames from a local video, base64-encode them, POST them to Ollama (Cloud or
-local) in one ``describe_images`` call with a sequence-aware prompt, and print
-the model's time-ordered narrative. Unlike the unit tests (which mock Ollama),
-this hits the network and needs a valid key.
+Verifies the real GLM -> vision-model video path end to end: sample N
+evenly-spaced frames from a local video, base64-encode them, POST them to the
+configured vision backend (Ollama, or any OpenAI-compatible endpoint) in one
+``describe_images`` call with a sequence-aware prompt, and print the model's
+time-ordered narrative. Unlike the unit tests (which mock the backend), this
+hits the network and needs a valid key.
 
 It reads configuration from ``.mcp.json`` so you only set your key once — the
 same file Claude Code loads. Real environment variables override ``.mcp.json``,
-so ``$env:OLLAMA_API_KEY = "sk-..."; python video_smoke_test.py`` works too.
+so ``$env:OLLAMA_API_KEY = "sk-..."; python video_smoke_test.py`` (ollama
+provider) or ``$env:VISION_API_KEY = "sk-..."; python video_smoke_test.py``
+(openai provider) works too.
 
-Mirrors ``smoke_test.py`` / ``medical_smoke_test.py``: it calls the low-level
-``sample_video.extract_frames_bytes`` + ``ollama_client.describe_images`` with
-explicitly-resolved config (the MCP-server functions read the module-level
-``config`` object, which only carries the key when Claude Code injects it at
-spawn — not when this CLI runs).
+Routes through ``vision_bridge.llm_client`` — the same provider dispatcher the
+MCP server uses — mirroring ``smoke_test.py`` / ``medical_smoke_test.py`` but
+for the multi-image (video-frames) path.
 
 Usage:
     python video_smoke_test.py --video samples/ui_interaction.mp4
@@ -24,8 +25,8 @@ Usage:
 
 Exit codes:
     0  success — the model returned a narrative
-    2  config problem (missing/placeholder key)
-    3  network/credentials/model error from Ollama
+    2  config problem (missing/placeholder key, bad provider)
+    3  network/credentials/model error from the backend
     4  video could not be loaded (opencv missing, file not found, unreadable)
 """
 
@@ -33,49 +34,19 @@ from __future__ import annotations
 
 import argparse
 import base64
-import json
-import os
 import sys
 from pathlib import Path
 
 # Allow `python video_smoke_test.py` from the repo root to import the package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from vision_bridge import config, ollama_client  # noqa: E402
+from vision_bridge import config, llm_client  # noqa: E402
 from tools import sample_video  # noqa: E402
-
-_PLACEHOLDER = "REPLACE_ME"
-_REPO_ROOT = Path(__file__).resolve().parent
-_MCP_FILE = _REPO_ROOT / ".mcp.json"
-_SERVER_NAME = "glm-vision-bridge"
-
-
-def _load_mcp_env() -> dict[str, str]:
-    """Read the `env` block for our server from `.mcp.json`, if present."""
-    if not _MCP_FILE.exists():
-        return {}
-    try:
-        data = json.loads(_MCP_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"[smoke] warning: could not parse {_MCP_FILE.name}: {e}",
-              file=sys.stderr)
-        return {}
-    return data.get("mcpServers", {}).get(_SERVER_NAME, {}).get("env", {})
-
-
-def _resolved_config() -> dict[str, str]:
-    """Merge `.mcp.json` env (defaults) with the real environment (overrides)."""
-    merged = {k: str(v) for k, v in _load_mcp_env().items()}
-    for key in ("OLLAMA_URL", "OLLAMA_API_KEY", "VISION_MODEL"):
-        val = os.environ.get(key)
-        if val:
-            merged[key] = val
-    return merged
+import _smoke_common as sc  # noqa: E402
 
 
 def _bail(code: int, msg: str) -> int:
-    print(msg)
-    return code
+    return sc.bail(code, msg)
 
 
 def main() -> int:
@@ -89,32 +60,13 @@ def main() -> int:
                         help=f"Max tokens for the narrative (default: {config.DEFAULT_MAX_TOKENS}).")
     args = parser.parse_args()
 
-    cfg = _resolved_config()
-    ollama_url = cfg.get("OLLAMA_URL", config.OLLAMA_URL)
-    api_key = cfg.get("OLLAMA_API_KEY", "")
-    model = cfg.get("VISION_MODEL", config.VISION_MODEL)
-
-    print(f"[smoke] endpoint : {ollama_url}")
-    print(f"[smoke] model    : {model}")
-    if api_key and api_key != _PLACEHOLDER:
-        key_desc = f"<set, {len(api_key)} chars>"
-    elif api_key == _PLACEHOLDER:
-        key_desc = "<placeholder REPLACE_ME>"
-    else:
-        key_desc = "<missing>"
-    print(f"[smoke] key      : {key_desc}")
-
-    if not api_key:
-        return _bail(2,
-            "\n[smoke] FAIL: OLLAMA_API_KEY is not set.\n"
-            "  Put it in .mcp.json (\"OLLAMA_API_KEY\": \"sk-...\") or run:\n"
-            "    $env:OLLAMA_API_KEY = \"sk-...\"   (PowerShell)\n"
-            "  Get a key at https://ollama.com/settings/keys")
-    if api_key == _PLACEHOLDER:
-        return _bail(2,
-            "\n[smoke] FAIL: OLLAMA_API_KEY is still the placeholder \"REPLACE_ME\".\n"
-            "  Edit .mcp.json and replace it with your real key from\n"
-            "  https://ollama.com/settings/keys")
+    # 0. Resolve .mcp.json + env, apply it to config so the dispatcher routes
+    #    to the user's chosen provider (ollama default, or openai).
+    env = sc.resolved_env()
+    sc.apply_env(env)
+    sc.print_banner(env)
+    if (err := sc.validate_key(env)) is not None:
+        return _bail(2, err)
 
     n = max(1, min(args.n, config.VIDEO_MAX_FRAMES))
     print(f"[smoke] video    : {args.video}")
@@ -132,14 +84,15 @@ def main() -> int:
     print(f"[smoke] sampled  : {len(frame_bytes)} frames -> "
           f"{sum(len(f) for f in frame_bytes)} bytes total")
 
-    # 2. Encode and ask Qwen-VL about all frames in ONE call so it can reason
-    #    across the sequence (order, motion, state changes).
+    # 2. Encode and ask the vision model about all frames in ONE call so it
+    #    can reason across the sequence (order, motion, state changes). Frames
+    #    are PNG bytes, so mime=image/png is truthful for the OpenAI path.
     images = [base64.b64encode(f).decode("ascii") for f in frame_bytes]
     try:
-        answer = ollama_client.describe_images(
+        answer = llm_client.describe_images(
             images, args.question,
-            ollama_url=ollama_url, model=model, api_key=api_key,
             max_tokens=args.max_tokens, timeout=config.TIMEOUT,
+            mime="image/png",
         )
     except FileNotFoundError as e:
         return _bail(3, f"\n[smoke] FAIL (model): {e}")

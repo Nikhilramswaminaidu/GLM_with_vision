@@ -13,7 +13,7 @@ def _patch_run_adapter(monkeypatch, return_value=None, side_effect=None):
     m = mock.MagicMock(return_value=return_value, side_effect=side_effect)
     # run_adapter is reached as server.medical_orchestrator.run_adapter, so patch
     # it on the submodule the tool actually calls (matches the server.image_io /
-    # server.ollama_client patching pattern used by the existing describe_image tests).
+    # server.llm_client patching pattern used by the describe_image tests).
     monkeypatch.setattr(server.medical_orchestrator, "run_adapter", m)
     return m
 

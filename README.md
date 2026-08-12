@@ -1,21 +1,25 @@
 # GLM 5.2 + Qwen-VL Vision Bridge
 
 An MCP server that lets **GLM 5.2** — a text-only model driving Claude Code —
-"see" images and video by **delegating to a vision-capable model** (default
-`qwen3.5:397b`, a Qwen model with vision) on **Ollama Cloud** (or a local
-`ollama serve`). When GLM encounters an image it can't interpret, it calls a
-vision tool, gets back a text description, and continues coding.
+"see" images and video by **delegating to a vision-capable model**. The backend
+is pluggable: use the default **Ollama** (`qwen3.5:397b`) on Ollama Cloud or a
+local `ollama serve`, **or** point it at any **OpenAI-compatible** vision
+endpoint — OpenAI (`gpt-4o`), OpenRouter (one key → Claude/Gemini/etc.),
+Together, Groq, Mistral, Azure OpenAI, or a local vLLM/LM Studio server. When
+GLM encounters an image it can't interpret, it calls a vision tool, gets back a
+text description, and continues coding.
 
 ```
 user task with image ──▶ GLM 5.2 (text model, Claude Code)
                               │  calls describe_image tool
                               ▼
                     glm-vision-bridge (MCP server, stdio)
-                              │  POST https://ollama.com/api/chat
-                              │  Authorization: Bearer $OLLAMA_API_KEY
-                              │  body: { model: qwen3.5:397b, images:[base64], ... }
+                              │  routes by VISION_PROVIDER to one of:
+                              │    • ollama  -> POST {OLLAMA_URL}/api/chat
+                              │    • openai  -> POST {VISION_BASE_URL}/chat/completions
+                              │  Authorization: Bearer $..._API_KEY
                               ▼
-                    Ollama Cloud  ──▶  qwen3.5  ──▶  text description
+                    vision LLM (qwen3.5 / gpt-4o / Claude / Gemini / ...) ──▶ text
                               │
                               ▼
                     GLM 5.2 reads the description, continues coding
@@ -47,12 +51,26 @@ API key to a file in this folder.
 git clone https://github.com/nikhilram/glm-vision-bridge.git
 cd glm-vision-bridge
 pip install -e .            # editable: edits to this folder take effect live
+```
 
-# Cloud (needs a key from https://ollama.com/settings/keys):
+Then register the MCP server, picking a backend by setting env vars:
+
+```powershell
+# 1) Ollama Cloud (default provider; key from https://ollama.com/settings/keys):
 claude mcp add glm-vision-bridge -e OLLAMA_API_KEY=sk-.... -- glm-vision-bridge
 
-# OR local ollama serve (no key):
+# 2) local ollama serve (no key):
 claude mcp add glm-vision-bridge -e OLLAMA_URL=http://localhost:11434 -- glm-vision-bridge
+
+# 3) ANY OpenAI-compatible provider (OpenAI, OpenRouter, Together, Groq, ...):
+claude mcp add glm-vision-bridge \
+  -e VISION_PROVIDER=openai \
+  -e VISION_API_KEY=sk-.... \
+  -e VISION_MODEL=gpt-4o \
+  -- glm-vision-bridge
+#    For OpenRouter (one key -> Claude/Gemini/etc.):
+#      -e VISION_BASE_URL=https://openrouter.ai/api/v1 -e VISION_MODEL=anthropic/claude-sonnet-4
+#    VISION_API_KEY falls back to OPENAI_API_KEY if you already have it in env.
 ```
 
 Then restart Claude Code and ask GLM about any image. A sanitized
@@ -65,17 +83,24 @@ to `.mcp.json` and fill in your key (`.mcp.json` is gitignored).
 
 ## Prerequisites
 
-1. An **Ollama Cloud** API key — create one at https://ollama.com/settings/keys.
-   (Or run a local `ollama serve` — same server, no key.)
-2. A vision-capable model available to your account, referenced by tag. The
-   default is `qwen3.5:397b`. Other vision-capable tags on Ollama Cloud include
-   `kimi-k2.7-code`, `mistral-large-3:675b`, `gemma4:31b`, and `minimax-m3`.
-   Note: some models (e.g. `kimi-k3`) require extra paid usage beyond a plan.
+1. A **vision-capable LLM** you can reach. The default provider is **Ollama**
+   (Ollama Cloud key from https://ollama.com/settings/keys, or a local
+   `ollama serve`). Or any **OpenAI-compatible** provider with an API key:
+   OpenAI, OpenRouter, Together, Groq, Mistral, Azure OpenAI, or a local
+   vLLM/LM Studio server.
+2. A **vision-capable model** the backend serves, referenced by tag. Ollama
+   default: `qwen3.5:397b` (other cloud tags: `kimi-k2.7-code`,
+   `mistral-large-3:675b`, `gemma4:31b`, `minimax-m3`). OpenAI-compatible:
+   `gpt-4o`, `anthropic/claude-sonnet-4` (via OpenRouter), etc. — set via
+   `VISION_MODEL`.
 3. **Python 3.10+** available as `python`.
 
-> **Local Ollama instead?** Set `OLLAMA_URL=http://localhost:11434`, leave
-> `OLLAMA_API_KEY` empty, and `ollama pull qwen2.5vl:7b` once. The same server
-> handles both — cloud is just the default.
+> **Local Ollama instead of Cloud?** Set `OLLAMA_URL=http://localhost:11434`,
+> leave `OLLAMA_API_KEY` empty, and `ollama pull qwen2.5vl:7b` once.
+>
+> **Any OpenAI-compatible provider instead?** Set `VISION_PROVIDER=openai`,
+> `VISION_API_KEY=...` (or rely on `OPENAI_API_KEY`), `VISION_MODEL=...`, and
+> `VISION_BASE_URL=...` if not OpenAI's default.
 
 ## How GLM uses it
 
@@ -92,17 +117,22 @@ result, and writes the component.
 ## Configuration
 
 All settings are environment variables (set in `.mcp.json`'s `env` block, or
-passed via `claude mcp add -e ...`):
+passed via `claude mcp add -e ...`). `VISION_PROVIDER` selects the backend;
+the other `VISION_*` vars are shared, and the `OLLAMA_*` vars are used only by
+the `ollama` provider (the default, for back-compat).
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `OLLAMA_URL` | `https://ollama.com` | Ollama endpoint (cloud) — use `http://localhost:11434` for local |
-| `OLLAMA_API_KEY` | *(empty)* | Bearer key for Ollama Cloud — required for cloud, ignored for local |
-| `VISION_MODEL` | `qwen3.5:397b` | Vision model tag |
+| `VISION_PROVIDER` | `ollama` | Backend: `ollama` (native `/api/chat`) or `openai` (OpenAI-compatible `/chat/completions`) |
+| `VISION_MODEL` | `qwen3.5:397b` | Vision model tag — shared by both providers (set `gpt-4o`, `anthropic/claude-sonnet-4`, ...) |
+| `VISION_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible endpoint root (openai provider); override for OpenRouter/Together/Groq/local |
+| `VISION_API_KEY` | *(empty)* | Key for the openai provider; falls back to `OPENAI_API_KEY` |
+| `OLLAMA_URL` | `https://ollama.com` | Ollama endpoint (ollama provider) — use `http://localhost:11434` for local |
+| `OLLAMA_API_KEY` | *(empty)* | Bearer key for Ollama Cloud (ollama provider) — ignored for local |
 | `VISION_DEFAULT_QUESTION` | *(descriptive)* | Fallback question if GLM omits one |
 | `VISION_MAX_TOKENS` | `1024` | Max tokens in a description |
 | `MEDICAL_MAX_TOKENS` | `2048` | Max tokens for a medical report |
-| `VISION_TIMEOUT` | `120` | Seconds — URL download + Ollama call |
+| `VISION_TIMEOUT` | `120` | Seconds — URL download + LLM call |
 | `VISION_MAX_IMAGE_BYTES` | `15728640` (15 MB) | Hard cap on input image size |
 
 ## Tools
@@ -195,9 +225,14 @@ pip install -e ".[dev]"     # installs pytest + build + twine
 pytest -q                   # unit tests (mocked — no Ollama needed)
 ```
 
-162 tests, all mocked (Ollama + HTTP), so they run with no Ollama running.
+203 tests, all mocked (Ollama + HTTP), so they run with no backend running.
 
-### Live smoke tests (require Ollama Cloud + a valid key)
+### Live smoke tests (require a live backend + a valid key)
+
+The smoke scripts route through the same `llm_client` provider dispatcher the
+MCP server uses, so they exercise whichever backend `VISION_PROVIDER` selects —
+`ollama` (needs `OLLAMA_API_KEY`) or `openai` (needs `VISION_API_KEY`, with an
+`OPENAI_API_KEY` fallback).
 
 ```powershell
 python smoke_test.py --image samples/vision_test.png                 # describe_image round-trip
@@ -208,7 +243,9 @@ python medical_smoke_test.py --modality fundus     --image samples/fundus_normal
 ```
 
 The smoke tests read your key from `.mcp.json` (set it once there); a real
-environment variable overrides `.mcp.json` if present.
+environment variable overrides `.mcp.json` if present. To smoke-test the
+OpenAI-compatible backend instead, set `VISION_PROVIDER=openai` and
+`VISION_API_KEY` in `.mcp.json` (see `.mcp.json.openai.example`).
 
 ### Batch runner (dataset scale)
 
@@ -233,7 +270,7 @@ medical/              modality-aware medical assistant (UNVALIDATED banner)
   safety.py           single-sourced UNVALIDATED banner + question rewriting
 batch_runner/         dataset-scale CLI through the same adapters
 tools/                clip.py (clipboard), sample_video.py (video frames)
-tests/                162 unit tests (mocked, no Ollama needed)
+tests/                203 unit tests (mocked, no backend needed)
 samples/              vision_test.png, ui_interaction.mp4, normal_cxr_pa.jpg,
                       ct_slice_axial.jpg, fundus_normal.jpg (all CC0 / synthetic)
 setup_wizard.py       clone-and-run guided setup

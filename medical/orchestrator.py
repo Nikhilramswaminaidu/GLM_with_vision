@@ -2,16 +2,18 @@
 
 Flow: adapter.preprocess(bytes) -> [ImageInput]
    -> safety.refuse_or_rewrite(question) + adapter.prompt(question)
-   -> ollama_client.describe_images([b64...], prompt) -> vlm_text
+   -> llm_client.describe_images([b64...], prompt) -> vlm_text
    -> adapter.parse(vlm_text) -> StructuredFindings
 
-This module NEVER raises: every stage failure becomes a StructuredFindings with
-`parse_error=True` and a Finding describing the error, banner always present.
+The provider (Ollama-native or OpenAI-compatible) is chosen by VISION_PROVIDER
+in config + llm_client; this pipeline is provider-agnostic. This module NEVER
+raises: every stage failure becomes a StructuredFindings with `parse_error=True`
+and a Finding describing the error, banner always present.
 """
 
 from __future__ import annotations
 
-from vision_bridge import ollama_client
+from vision_bridge import llm_client
 
 from . import safety
 from .report import error_findings
@@ -23,9 +25,6 @@ def run_adapter(
     image_bytes: bytes,
     question: str | None = None,
     *,
-    ollama_url: str,
-    model: str,
-    api_key: str = "",
     max_tokens: int = 2048,
     timeout: float = 120.0,
 ) -> StructuredFindings:
@@ -46,12 +45,11 @@ def run_adapter(
     except Exception as e:  # noqa: BLE001
         return error_findings(name, "prompt_error", f"{type(e).__name__}: {e}")
 
-    # 3. Ask the VLM.
+    # 3. Ask the VLM via the provider-agnostic dispatcher.
     try:
-        vlm_text = ollama_client.describe_images(
+        vlm_text = llm_client.describe_images(
             [img.b64 for img in images],
             prompt_text,
-            ollama_url=ollama_url, model=model, api_key=api_key,
             max_tokens=max_tokens, timeout=timeout,
         )
     except Exception as e:  # noqa: BLE001

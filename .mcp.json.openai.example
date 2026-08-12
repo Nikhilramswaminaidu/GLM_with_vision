@@ -1,0 +1,16 @@
+{
+  "_comment": "OpenAI-compatible backend (OpenAI, OpenRouter, Together, Groq, Mistral,",
+  "_comment_2": "Azure OpenAI, or a local vLLM/LM Studio server). For the default Ollama backend,",
+  "_comment_3": "see .mcp.json.example.",
+  "mcpServers": {
+    "glm-vision-bridge": {
+      "command": "glm-vision-bridge",
+      "env": {
+        "VISION_PROVIDER": "openai",
+        "VISION_BASE_URL": "https://api.openai.com/v1",
+        "VISION_API_KEY": "<YOUR_OPENAI_COMPATIBLE_API_KEY>",
+        "VISION_MODEL": "gpt-4o"
+      }
+    }
+  }
+}

@@ -6,8 +6,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **You (GLM 5.2) have no vision input.** When a task involves an image — a UI
 mockup, screenshot, chart, diagram, dataset sample, output PNG, anything
-visual — do **not** reason about it blind. Delegate to the Qwen-VL vision
-model served by Ollama via the `glm-vision-bridge` MCP server tools:
+visual — do **not** reason about it blind. Delegate to a vision-capable LLM via
+the `glm-vision-bridge` MCP server tools. The backend is pluggable
+(`VISION_PROVIDER`): Ollama (`qwen3.5:397b` on Ollama Cloud or a local
+`ollama serve`) **or** any OpenAI-compatible endpoint (OpenAI, OpenRouter,
+Together, Groq, Mistral, Azure OpenAI, local vLLM/LM Studio).
 
 1. Call `describe_image` (general) or `analyze_medical_image` (medical, see
    Architecture). Pass the image's **source**: a local file path, an
@@ -36,10 +39,15 @@ over them; do not attempt a single mega-call.
 
 ### Errors
 `describe_image` / `describe_video` / `analyze_medical_image` **never raise** —
-failures come back as `Vision bridge error: ...` strings:
-- *"Ollama not reachable…"* — network issue or a bad/missing `OLLAMA_API_KEY`.
-- *"Ollama rejected credentials (HTTP 401/403)…"* — `OLLAMA_API_KEY` missing/invalid; set it in `.mcp.json`.
-- *"model '…' not available…"* — `VISION_MODEL` isn't valid for the endpoint.
+failures come back as `Vision bridge error: ...` strings. Both backends share the
+same typed-exception contract (ConnectionError = unreachable/bad auth,
+FileNotFoundError = 404/model not available, RuntimeError = other non-200/non-JSON):
+- *"…not reachable…"* / *"…rejected credentials (HTTP 401/403)…"* — network issue
+  or a bad/missing API key. For the **ollama** provider that's `OLLAMA_API_KEY`
+  (in `.mcp.json`); for the **openai** provider it's `VISION_API_KEY` (which also
+  falls back to `OPENAI_API_KEY`).
+- *"model '…' not available…"* / HTTP 404 — `VISION_MODEL` isn't valid for the
+  endpoint.
 - *"image file not found…"* — the source path is wrong.
 
 Do not crash; recover or surface the error to the user. The medical orchestrator
@@ -54,12 +62,14 @@ This is a git project. Local-only SDD ledgers under `.superpowers/sdd/`
 Run everything from the repo root (`cd D:\GLM_with_visual`).
 
 ```powershell
-# Tests — unit tests mock Ollama + HTTP, so no Ollama running is needed.
-python -m pytest tests/ -q                 # full suite (162 tests)
+# Tests — unit tests mock the backend + HTTP, so no live backend is needed.
+python -m pytest tests/ -q                 # full suite (203 tests)
 python -m pytest tests/test_fundus.py -q   # one file
 python -m pytest tests/test_fundus.py::test_parse_extracts_json_findings -v   # one test
 
-# Live smoke tests — require Ollama Cloud + a valid OLLAMA_API_KEY in .mcp.json
+# Live smoke tests — route through the same llm_client dispatcher as the MCP
+# server, so they exercise whichever backend VISION_PROVIDER selects (ollama
+# needs OLLAMA_API_KEY; openai needs VISION_API_KEY, see .mcp.json.openai.example).
 python smoke_test.py --image samples/vision_test.png                     # general describe_image round-trip
 python medical_smoke_test.py --modality chest_xray --image samples/normal_cxr_pa.jpg
 python medical_smoke_test.py --modality ct_slice   --image samples/ct_slice_axial.jpg
@@ -86,28 +96,41 @@ for the `describe_video` / `video_smoke_test.py` round-trip.
 
 ## Architecture
 
-Three layers, all delegating to the same Ollama vision model:
+Three layers, all delegating to the same vision-capable LLM through a
+provider-agnostic dispatcher:
 
 ```
 describe_image / describe_clipboard_image / analyze_medical_image  (MCP tools)
         │                                       │
    vision_bridge/server.py                 medical/orchestrator.py
         │                                       │
-        └────────────► ollama_client.describe_images ◄──────────┐
-                          │  POST {OLLAMA_URL}/api/chat          │
+        └────────────► llm_client.describe_images ◄──────────┐
+                          │  reads config.VISION_PROVIDER:    │
+                          │    ollama -> ollama_client         │
+                          │             POST {OLLAMA_URL}/api/chat
+                          │    openai -> openai_client        │
+                          │             POST {VISION_BASE_URL}/chat/completions
                           ▼                                      │
-                     Ollama Cloud (qwen3.5:397b by default)        │
+                     vision LLM (qwen3.5 / gpt-4o / Claude / ...)  │
                                                                  │
    batch_runner/cli.py ──► medical/adapter.get_adapter(modality) ┘
                           (same adapters, same flow as the MCP tool)
 ```
 
+`llm_client` is the provider dispatcher: it reads `config.VISION_PROVIDER` at
+call time (default `ollama`, back-compat) and routes to `ollama_client`
+(native `/api/chat`, images as base64 strings) or `openai_client`
+(OpenAI-compatible `/chat/completions`, images as `data:` URI content blocks).
+Both clients share the same typed-exception contract. `ollama_client.py` is
+untouched — existing Ollama-only code paths and tests keep working.
+
 ### `vision_bridge/` — the MCP server
 Registers four tools (stdio): `describe_image`, `describe_video`
 (sampled-frame narrative of a UI-interaction video), `describe_clipboard_image`
 (clipboard), and `analyze_medical_image` (medical). `image_io.resolve(source)`
-turns a file path/URL/base64 into bytes; `ollama_client.describe_images(...)`
-calls Ollama. Config is env-driven via `.mcp.json` → `vision_bridge/config.py`.
+turns a file path/URL/base64 into `(bytes, mime)`; `llm_client.describe(...)`
+and `describe_images(...)` dispatch to the configured backend. Config is
+env-driven via `.mcp.json` → `vision_bridge/config.py`.
 `describe_images` (plural) is the underlying call; `describe_image` (singular)
 preserves the single-image contract.
 
