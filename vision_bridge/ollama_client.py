@@ -6,10 +6,16 @@ and returns the assistant's text content.
 
 Ollama `/api/chat` response shape (stream=false):
     {
-        "message": {"role": "assistant", "content": "..."},
+        "message": {"role": "assistant", "content": "...", "thinking": "..."},
         "done": true,
         ...
     }
+
+Reasoning models (qwen3, deepseek-r1, ...) put their chain-of-thought in
+`message.thinking` and the final answer in `message.content`. Under a tight
+``num_predict`` they can spend the whole budget on ``thinking`` and return
+empty ``content`` (``done_reason="length"``). We send ``"think": False`` so they
+answer directly, and fall back to ``thinking`` when ``content`` is empty.
 
 A 404 typically means the model hasn't been pulled; we surface that as a
 FileNotFoundError so the tool layer can tell GLM exactly what to run.
@@ -39,6 +45,11 @@ def _chat(
         ],
         "stream": False,
         "options": {"num_predict": max_tokens},
+        # Reasoning models (qwen3, deepseek-r1, ...) spend the whole num_predict
+        # budget on `thinking` and hit done_reason="length" before emitting any
+        # `content`, so the bridge returned "". Disabling think makes them
+        # answer directly. Ignored by non-reasoning backends.
+        "think": False,
     }
     headers = {"Content-Type": "application/json"}
     if api_key:
@@ -80,9 +91,18 @@ def _chat(
     except ValueError as e:
         raise RuntimeError(f"Ollama returned a non-JSON response: {e}") from e
 
-    content = (data.get("message") or {}).get("content", "")
+    msg = data.get("message") or {}
+    content = msg.get("content", "")
     if content is None:
         content = ""
+    # Safety net for reasoning models that ignore `think:false` (or older
+    # Ollama versions that don't honour it): if they emitted the answer only in
+    # the `thinking` field with empty `content`, fall back to it so the bridge
+    # returns the description instead of "".
+    if not content.strip():
+        thinking = msg.get("thinking", "")
+        if thinking:
+            content = thinking
     return content
 
 
